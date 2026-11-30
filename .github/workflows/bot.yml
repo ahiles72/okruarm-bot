@@ -1,0 +1,46 @@
+name: bot
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+concurrency:
+  group: bot
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q requests telethon
+      - uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: state-${{ github.run_id }}
+          restore-keys: state-
+      - name: bot
+        run: python gh_bot.py
+        env:
+          BOT_CONFIG: ${{ secrets.BOT_CONFIG }}
+          BOT_SESSION: ${{ secrets.BOT_SESSION }}
+          BOT_STATE: ${{ secrets.BOT_STATE }}
+          LOOP_SECONDS: "270"
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: state
+          key: state-${{ github.run_id }}
+      - name: keepalive
+        if: always()
+        run: |
+          if [ -z "$(git log -1 --since='25 days ago' --format=%H)" ]; then
+            git config user.name okruarm-bot
+            git config user.email okruarm-bot@users.noreply.github.com
+            git commit --allow-empty -m "keepalive"
+            git push || true
+          fi
