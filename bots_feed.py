@@ -1,0 +1,229 @@
+"""
+bots_feed.py — ищет заказчиков на Telegram-ботов и ИИ-агентов.
+Два источника:
+  1) поиск по всему открытому Telegram: свежие сообщения вида «нужен бот», «ищу разработчика бота»;
+  2) несколько каналов с IT-заказами.
+Ничего не пишет, никуда не вступает, не отвечает. Присылает найденное тебе в чат бота.
+Запуск:  python bots_feed.py        (за 48 часов)
+         python bots_feed.py 120    (за 120 часов)
+"""
+import asyncio
+import datetime
+import os
+import re
+import sys
+
+import requests
+
+try:
+    import config
+except ImportError:
+    config = None
+
+SESSION = os.path.expanduser("~/tg_session")
+
+# запросы для поиска по всему Telegram
+QUERIES = [
+    "нужен телеграм бот", "нужен telegram бот", "нужен бот для", "нужен чат-бот",
+    "ищу разработчика бота", "требуется разработчик телеграм бота", "сделать телеграм бота",
+    "разработать бота", "заказать бота", "нужен ИИ агент", "нужен ai агент",
+    "нужен бот с ChatGPT", "нужна автоматизация telegram",
+]
+# каналы с заказами для разработчиков (если какой-то не откроется, скрипт просто пропустит его)
+CHANNELS = ["it_orders", "programming_jobs", "freelance_jobs_ru", "freetasks", "jobs_start",
+            "frilanser_vacansii", "freelancce", "jobi_jobs", "proffreelancee"]
+
+TOPIC_RE = re.compile(
+    r"(?<![а-яёa-z])(бот(?:а|у|ом|е|ы|ов|ам|ами|ах)?|чат-?бот\w*|телеграм-?бот\w*|tg-?бот\w*|bot|bots|"
+    r"агент(?:а|у|ом|е|ы|ов|ам)?|ии-?агент\w*|ai-?агент\w*|agent|ии|ai|gpt|чатгпт|chatgpt|нейросет\w*|нейронк\w*|"
+    r"n8n|aiogram|telethon|mini ?app|мини-?апп\w*)(?![а-яёa-z])", re.I)
+ASK = ["нужен", "нужна", "нужно", "ищу", "ищем", "требуется", "требуются", "надо", "необходим",
+       "сделать", "разработать", "создать", "написать", "заказ", "заказать", "доработ", "бюджет", "оплат"]
+# так пишут сами исполнители и рекламщики: это не заказчики
+OFFER = ["делаю ботов", "разрабатываю", "создаю ботов", "пишу ботов", "предлагаю", "мои услуги", "наши услуги",
+         "портфолио", "под ключ от", "студия", "мы делаем", "мы разрабатываем", "закажите у нас", "закажи у нас",
+         "обращайтесь", "пишите в лс", "услуги по", "конструктор", "курс", "обучен", "научу", "мастер-класс",
+         "вебинар", "подпишись", "розыгрыш", "скидк", "акция"]
+BAD = ["предоплат", "оплата вперёд", "оплата вперед", "вложени", "пассивн", "без опыта", "ставки", "ставку",
+       "арбитраж", "схема", "пирамид", "депозит", "взнос", "залог", "наберём команду", "набираем команду",
+       "быстрый заработок", "заработок от"]
+NOT_IT = ["недвижим", "риелт", "риэлт", "квартир", "страхов", "турагент", "туроператор", "сварщ", "сварк",
+          "электрик", "авто", "машин", "грузчик", "водител", "курьер", "няня", "уборк"]
+MAX_SHOW = 15
+PRICE = re.compile(r"(\d[\d\s.,]*\s?(?:₽|руб|р\.|тыс|k\b|к\b|\$|usd|usdt))", re.I)
+
+
+def cfg(name, default=None):
+    return getattr(config, name, default) if config else default
+
+
+def clean(t, n=380):
+    t = re.sub(r"\s+", " ", t or "").strip()
+    return t if len(t) <= n else t[:n] + "…"
+
+
+def classify(txt):
+    """Возвращает 'ok', 'offer', 'bad' или 'no' (не про заказ на бота)."""
+    low = (txt or "").lower()
+    if len(low) < 25 or len(low) > 2500:
+        return "no"
+    if not TOPIC_RE.search(low):
+        return "no"
+    if any(n in low for n in NOT_IT) and not re.search(r"телеграм|telegram|чат-?бот|aiogram|нейросет|chatgpt|gpt", low):
+        return "no"
+    if any(b in low for b in BAD):
+        return "bad"
+    if any(o in low for o in OFFER):
+        return "offer"
+    if not any(a in low for a in ASK):
+        return "no"
+    return "ok"
+
+
+def ai_filter(items, note):
+    """Просит ИИ оставить только настоящие заказы на разработку ботов/ИИ-агентов. Если ИИ недоступен,
+    возвращает список как есть (note получит пояснение)."""
+    if not items or cfg("AI_FILTER", True) is False:
+        note.append("ИИ-проверка выключена.")
+        return items
+    try:
+        import bot_core
+        ask = bot_core.ask_ai_once
+    except BaseException as e:
+        note.append(f"ИИ-проверка недоступна ({type(e).__name__}), показываю по ключевым словам.")
+        return items
+    keep = []
+    done = 0
+    for i in range(0, len(items), 10):
+        chunk = items[i:i + 10]
+        body = "\n\n".join(f"[{n}] {clean(x[3], 400)}" for n, x in enumerate(chunk, 1))
+        prompt = ("Ты помогаешь разработчику Telegram-ботов и ИИ-агентов отбирать заказы. Ниже сообщения из Telegram. "
+                  "Выбери только те, где человек или компания ЗАКАЗЫВАЕТ разработку, доработку или настройку "
+                  "Telegram-бота, чат-бота, ИИ-агента или автоматизации с ботом (ищет исполнителя). "
+                  "НЕ выбирай: рекламу услуг исполнителей, курсы, вакансии других профессий (сварка, авто, строительство), "
+                  "продажу, обсуждения, вопросы без заказа. Ответь ТОЛЬКО номерами через запятую, например: 1,4. "
+                  "Если подходящих нет, ответь: 0.\n\n" + body)
+        try:
+            ans = ask(prompt)
+        except BaseException:
+            ans = None
+        if not ans:
+            keep.extend(chunk)          # ИИ не ответил: не теряем заказы
+            continue
+        done += 1
+        nums = {int(x) for x in re.findall(r"\d+", ans) if 0 < int(x) <= len(chunk)}
+        keep.extend(chunk[n - 1] for n in sorted(nums))
+    if done == 0:
+        note.append("ИИ не ответил (лимиты или нет связи), показываю по ключевым словам.")
+    else:
+        note.append(f"ИИ-проверка: из {len(items)} оставил {len(keep)}.")
+    return keep
+
+
+def price_of(txt):
+    m = PRICE.search(txt or "")
+    return clean(m.group(1), 20) if m else ""
+
+
+def link_of(chat, mid):
+    user = getattr(chat, "username", None)
+    if user:
+        return f"https://t.me/{user}/{mid}", f"@{user}"
+    cid = getattr(chat, "id", None)
+    title = getattr(chat, "title", None) or "чат"
+    return (f"https://t.me/c/{cid}/{mid}" if cid else ""), title
+
+
+async def collect(hours):
+    from telethon import TelegramClient, errors
+
+    api_id, api_hash = cfg("TG_API_ID"), cfg("TG_API_HASH")
+    if not api_id or not api_hash:
+        raise SystemExit("Сначала выполни: python setup_tg.py")
+    client = TelegramClient(SESSION, int(api_id), api_hash)
+    await client.connect()
+    if not await client.is_user_authorized():
+        raise SystemExit("Нет входа в Telegram. Выполни: python setup_tg.py")
+    since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours)
+    seen, hits, offers, bad, notes = set(), [], 0, 0, []
+
+    def take(m, chat):
+        nonlocal offers, bad
+        txt = m.message or ""
+        key = re.sub(r"\W+", "", txt.lower())[:120]
+        if not key or key in seen or m.date < since:
+            return
+        seen.add(key)
+        c = classify(txt)
+        if c == "offer":
+            offers += 1
+        elif c == "bad":
+            bad += 1
+        elif c == "ok":
+            link, where = link_of(chat, m.id)
+            hits.append((m.date, where, link, txt))
+
+    try:
+        for q in QUERIES:
+            try:
+                n = 0
+                async for m in client.iter_messages(None, search=q, limit=40):
+                    if m.date < since:
+                        break
+                    n += 1
+                    take(m, getattr(m, "chat", None))
+            except errors.FloodWaitError as e:
+                notes.append(f"Telegram просит подождать {e.seconds} с, поиск остановлен раньше. Повтори позже.")
+                break
+            except Exception as e:
+                notes.append(f"Поиск «{q}»: сбой ({type(e).__name__}).")
+            await asyncio.sleep(2)
+        for ch in CHANNELS:
+            try:
+                chat = await client.get_entity(ch)
+                async for m in client.iter_messages(chat, limit=150):
+                    if m.date < since:
+                        break
+                    take(m, chat)
+            except errors.FloodWaitError as e:
+                notes.append(f"Telegram просит подождать {e.seconds} с на каналах.")
+                break
+            except Exception as e:
+                notes.append(f"@{ch}: не открылся ({type(e).__name__}).")
+            await asyncio.sleep(1)
+    finally:
+        await client.disconnect()
+    hits.sort(key=lambda x: x[0], reverse=True)
+    return hits, offers, bad, notes
+
+
+def send(text):
+    token, chat = cfg("TG_TOKEN"), cfg("ALLOWED_USER_ID")
+    if not token or not chat:
+        print(text)
+        return
+    requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                  data={"chat_id": chat, "text": text[:4000], "disable_web_page_preview": "true"}, timeout=30)
+
+
+def main(argv):
+    hours = int(argv[0]) if argv and argv[0].isdigit() else 48
+    hits, offers, bad, notes = asyncio.run(collect(hours))
+    hits = ai_filter(hits, notes)
+    head = (f"🤖 Заказчики на ботов и ИИ-агентов за {hours} ч: нашёл {len(hits)}. "
+            f"Отсеял рекламу исполнителей: {offers}, подозрительных: {bad}.")
+    send(head + ("\n" + "\n".join(notes[:5]) if notes else ""))
+    for d, where, link, txt in hits[:MAX_SHOW]:
+        p = price_of(txt)
+        send(f"📌 {where}" + (f"  💰 {p}" if p else "") + f"\n{clean(txt)}" + (f"\n\n{link}" if link else ""))
+    if len(hits) > MAX_SHOW:
+        send(f"Показаны первые {MAX_SHOW} из {len(hits)}.")
+    if not hits:
+        send("Сейчас свежих заказов нет. Попробуй позже или увеличь период: python bots_feed.py 120")
+    send("⚠️ Перед откликом: не плати вперёд, не вноси залог, не уходи по незнакомым ссылкам. "
+         "Отвечай коротко: что сделаешь, за какой срок, цена, пример похожего бота.")
+    print(f"Готово: найдено {len(hits)}, реклама {offers}, подозрительных {bad}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
