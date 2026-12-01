@@ -8,6 +8,7 @@ concurrency:
   cancel-in-progress: false
 permissions:
   contents: write
+  actions: write
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -35,6 +36,13 @@ jobs:
         with:
           path: state
           key: state-${{ github.run_id }}
+      - name: next
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 15
+          gh workflow run bot.yml --ref main || true
       - name: keepalive
         if: always()
         run: |
