@@ -21,8 +21,8 @@ os.chdir(HERE)
 sys.path.insert(0, HERE)
 STATE = os.path.join(HERE, "state")
 STATE_FILES = ["bump_times.json", "profile.json", "history.json", "leads_state.json",
-               "models_cache.json", "autobump_state.json", "modes.json"]
-MODE_MODULES = ["okrumenu", "socialmenu", "extramenu", "sitecheck", "myprofile"]
+               "models_cache.json", "autobump_state.json", "proxy.json", "modes.json"]
+MODE_MODULES = ["okrumenu", "socialmenu", "extramenu", "sitecheck", "myprofile", "proxymenu"]
 MODE_NAME = re.compile(r"^_(st|site_\w+|wait\w*)$")
 LOOP_SECONDS = int(os.environ.get("LOOP_SECONDS", "0") or 0)
 HARD_EXTRA = 600          # сколько ещё можно дожидаться фоновых задач после основного времени
@@ -42,6 +42,7 @@ def prepare():
     with open(os.path.join(HERE, "config.py"), "w", encoding="utf-8") as f:
         f.write(cfg)
     os.makedirs(STATE, exist_ok=True)
+    apply_patches()
     seed = {}
     try:
         seed = json.loads(os.environ.get("BOT_STATE") or "{}")
@@ -68,6 +69,16 @@ def prepare():
             sq.close()
         except Exception as e:
             log(f"сессия Telegram не восстановлена ({type(e).__name__})")
+
+
+def apply_patches():
+    """Применяет установщики кнопок (install_proxy.py), если они лежат в репозитории: так обновлять бота можно
+    просто загрузкой файлов на сайте GitHub. Установщики безопасно запускать много раз."""
+    for name in ("install_proxy.py",):
+        if os.path.exists(os.path.join(HERE, name)) and os.path.exists(os.path.join(HERE, "proxymenu.py")):
+            r = subprocess.run([sys.executable, name], cwd=HERE, capture_output=True, text=True, timeout=60)
+            if r.returncode != 0:
+                log(f"установщик {name} не применился (код {r.returncode})")
 
 
 def save_state():
