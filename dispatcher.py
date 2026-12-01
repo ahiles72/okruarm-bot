@@ -72,6 +72,8 @@ def classify(text):
     if (re.search(r"заказ|заказчик|клиент|работ", low) and not re.search(r"сварк|электрик", low)
             and re.search(r"(?<![а-я])бот|агент|(?<![а-я])ии(?![а-я])|нейро", low)):
         return "bots_feed", {"hours": hours_of(low)}
+    if re.search(r"собер|обнов|найд|состав", low) and re.search(r"канал|чат", low) and re.search(r"армавир|город", low):
+        return "channels", {}
     if re.search(r"сварк|электрик|армавир", low) and re.search(r"заказ|работ|клиент|заявк", low):
         return "city_feed", {"hours": hours_of(low, 72)}
     if re.search(r"окру|okru", low) and re.search("|".join(FIND_VERBS), low):
@@ -111,6 +113,12 @@ def ai_classify(text):
     return None
 
 
+def _have_channels():
+    import glob
+    return bool(glob.glob(os.path.join(HERE, "state", "channels_2*.csv")) or
+                glob.glob(os.path.expanduser("~/channels_2*.csv")))
+
+
 def _spawn(script, arg=None):
     path = os.path.join(HERE, script)
     if not os.path.exists(path):
@@ -137,10 +145,27 @@ def run(action, p, send):
         if not _spawn("bots_feed.py", p["hours"]):
             return "Не нашёл bots_feed.py в боте."
         return f"🤖 Понял: ищу заказы на ботов и ИИ-агентов за {p['hours']} ч. Результаты придут сообщениями."
+    if action == "channels":
+        if not _spawn("channels.py"):
+            return "Не нашёл channels.py в боте."
+        return "📚 Понял: собираю список городских каналов Армавира, это 3–6 минут. Пришлю таблицу и топ-10."
     if action == "city_feed":
-        if not _spawn("city_feed.py"):
+        if not os.path.exists(os.path.join(HERE, "city_feed.py")):
             return "Не нашёл city_feed.py в боте."
-        return "🛠 Понял: ищу заказы на сварку и электрику в чатах Армавира. Результаты придут сообщениями."
+        if _have_channels():
+            _spawn("city_feed.py")
+            return "🛠 Понял: ищу заказы на сварку и электрику в чатах Армавира. Результаты придут сообщениями."
+
+        def chain():      # списка каналов ещё нет: сначала собираем, потом ищем заказы
+            try:
+                subprocess.run([sys.executable, os.path.join(HERE, "channels.py")], cwd=HERE, timeout=900,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+            _spawn("city_feed.py")
+        threading.Thread(target=chain, daemon=True).start()
+        return ("🛠 Понял. Списка городских каналов ещё нет, сначала соберу его (3–6 минут), потом найду заказы "
+                "на сварку и электрику. Всё придёт сообщениями.")
     if action == "times":
         import extramenu
         if p.get("off"):
