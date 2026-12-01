@@ -204,6 +204,8 @@ def poll(bot_core, extramenu, baseline):
                     continue
                 handled += 1
                 try:
+                    if pre_handle(bot_core, msg):
+                        continue
                     bot_core.handle_message(msg)
                 except Exception as e:
                     log(f"ошибка в обработке сообщения: {type(e).__name__}")
@@ -232,6 +234,28 @@ def poll(bot_core, extramenu, baseline):
         except Exception:
             pass
     return handled
+
+
+def pre_handle(bot_core, msg):
+    """Сначала пробуем «агентские» возможности: обновление файла из Telegram и диспетчер фраз.
+    True, если сообщение обработано здесь. Любая ошибка здесь не мешает обычной обработке."""
+    try:
+        if msg.get("from", {}).get("id") != bot_core.ALLOWED_USER_ID:
+            return False
+        chat_id = msg["chat"]["id"]
+        send = lambda t: bot_core.tg_send(chat_id, t)
+        if msg.get("document"):
+            import config
+            import updater
+            return updater.handle_document(msg, bot_core.TG_TOKEN, getattr(config, "GH_TOKEN", ""),
+                                           os.environ.get("GITHUB_REPOSITORY", ""), send)
+        text = (msg.get("text") or "").strip()
+        if text:
+            import dispatcher
+            return dispatcher.handle_text(text, chat_id, send)
+    except Exception as e:
+        log(f"агентский слой: {type(e).__name__}")
+    return False
 
 
 def _safe_tick(extramenu):
