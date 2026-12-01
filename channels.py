@@ -8,6 +8,7 @@ channels.py — поиск публичных городских каналов 
 import asyncio
 import csv
 import os
+import shutil
 import sys
 import time
 
@@ -116,6 +117,9 @@ def main(argv):
     rows, notes = asyncio.run(search(city, words))
     path = os.path.expanduser(f"~/channels_{time.strftime('%Y%m%d_%H%M')}.csv")
     save_csv(rows, path)
+    st = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state")   # на GitHub эта папка сохраняется между запусками
+    if os.path.isdir(st):
+        shutil.copy(path, st)
     send_tg(summary(rows, city, notes), path)
     print(f"Готово: {len(rows)} каналов, файл {path}")
 
