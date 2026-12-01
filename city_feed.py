@@ -36,7 +36,9 @@ def cfg(name, default=None):
 
 
 def load_channels():
-    files = sorted(glob.glob(os.path.expanduser("~/channels_2*.csv")), key=os.path.getmtime, reverse=True)
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state", "channels_2*.csv")
+    files = sorted(glob.glob(os.path.expanduser("~/channels_2*.csv")) + glob.glob(here), key=os.path.getmtime,
+                   reverse=True)
     if not files:
         return None, []
     today = datetime.date.today()
@@ -109,13 +111,48 @@ async def collect(chans, hours):
     return hits, notes
 
 
+def ai_filter(items, note):
+    """ИИ оставляет только сообщения, где человек ищет мастера по сварке или электрике. При сбое ИИ показывает всё."""
+    if not items or cfg("AI_FILTER", True) is False:
+        return items
+    try:
+        import bot_core
+        ask = bot_core.ask_ai_once
+    except BaseException as e:
+        note.append(f"ИИ-проверка недоступна ({type(e).__name__}), показываю по ключевым словам.")
+        return items
+    keep, done = [], 0
+    for i in range(0, len(items), 10):
+        chunk = items[i:i + 10]
+        body = "\n\n".join(f"[{n}] {clean(x[3], 400)}" for n, x in enumerate(chunk, 1))
+        prompt = ("Ты помогаешь сварщику и электрику из Армавира отбирать заявки. Ниже сообщения из городских чатов. "
+                  "Выбери только те, где человек ИЩЕТ мастера и хочет заказать работу по сварке (заборы, навесы, ворота, "
+                  "металлоконструкции, ремонт сваркой) или по электрике (проводка, розетки, щиток, свет, подключение). "
+                  "НЕ выбирай: рекламу услуг мастеров, продажу товаров, вакансии, обсуждения, вопросы без заказа, "
+                  "работы по другим профессиям. Ответь ТОЛЬКО номерами через запятую, например: 1,4. "
+                  "Если подходящих нет, ответь: 0.\n\n" + body)
+        try:
+            ans = ask(prompt)
+        except BaseException:
+            ans = None
+        if not ans:
+            keep.extend(chunk)
+            continue
+        done += 1
+        nums = {int(x) for x in re.findall(r"\d+", ans) if 0 < int(x) <= len(chunk)}
+        keep.extend(chunk[n - 1] for n in sorted(nums))
+    note.append(f"ИИ-проверка: из {len(items)} оставил {len(keep)}." if done else "ИИ не ответил, показываю по ключевым словам.")
+    return keep
+
+
 def main(argv):
     hours = int(argv[0]) if argv and argv[0].isdigit() else 72
     path, chans = load_channels()
     if not chans:
-        send("Нет списка городских каналов. Выполни в Termux: python channels.py")
+        send("Нет списка городских каналов. Напиши боту: «собери каналы Армавира» (или python channels.py).")
         return
     hits, notes = asyncio.run(collect(chans, hours))
+    hits = ai_filter(hits, notes)
     send(f"🛠 Армавир (Telegram): за {hours} ч в {len(chans)} каналах найдено {len(hits)} заявок на сварку/электрику."
          + ("\n" + "\n".join(notes) if notes else ""))
     for d, ch, mid, txt in hits[:MAX_SHOW]:
