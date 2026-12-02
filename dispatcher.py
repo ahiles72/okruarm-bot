@@ -71,7 +71,7 @@ def classify(text):
         return "times", {"off": True}
     if (re.search(r"заказ|заказчик|клиент|работ", low) and not re.search(r"сварк|электрик", low)
             and re.search(r"(?<![а-я])бот|агент|(?<![а-я])ии(?![а-я])|нейро", low)):
-        return "bots_feed", {"hours": hours_of(low)}
+        return "bots_feed", {"hours": hours_of(low, 168)}
     if re.search(r"(?<![а-я])(район|радиус|вокруг|в радиусе)", low) and re.search(r"\d{1,3}\s*(км|километр)", low) \
             and not re.search(r"заказ|найд|ищи|поищи", low):
         return "region", {"text": text}
@@ -112,7 +112,7 @@ def ai_classify(text):
         return "okru", {"query": str(d["query"]).strip()[:120]}
     if act in ("bots_feed", "city_feed"):
         try:
-            h = int(d.get("hours") or (48 if act == "bots_feed" else 72))
+            h = int(d.get("hours") or (168 if act == "bots_feed" else 72))
         except (TypeError, ValueError):
             h = 48
         return act, {"hours": max(1, min(h, 336))}
@@ -299,7 +299,7 @@ def handle_text(text, chat_id, send):
     if mode_active():
         return False
     if t == BTN_A_BOTS:
-        found = ("bots_feed", {"hours": 48})
+        found = ("bots_feed", {"hours": 168})
     elif t == BTN_A_NEAR:
         found = ("city_feed", {"hours": 72, "text": ""})
     else:

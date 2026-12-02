@@ -2,7 +2,8 @@
 bots_feed.py — ищет заказчиков на Telegram-ботов и ИИ-агентов.
 Два источника:
   1) поиск по всему открытому Telegram: свежие сообщения вида «нужен бот», «ищу разработчика бота»;
-  2) несколько каналов с IT-заказами.
+  2) сам находит публичные каналы и группы по темам (на разных языках) и читает их, НЕ вступая;
+  3) Hacker News, Reddit, Хабр Фриланс.
 Ничего не пишет, никуда не вступает, не отвечает. Присылает найденное тебе в чат бота.
 Запуск:  python bots_feed.py        (за 48 часов)
          python bots_feed.py 120    (за 120 часов)
@@ -38,6 +39,16 @@ QUERIES = [
 # каналы с заказами для разработчиков (если какой-то не откроется, скрипт просто пропустит его)
 CHANNELS = ["it_orders", "freelance_jobs_ru", "freetasks", "jobs_start",
             "frilanser_vacansii", "freelancce", "jobi_jobs", "proffreelancee"]
+
+# поиск публичных каналов и групп по названию: бот сам находит новые источники (без вступления)
+DISCOVER = ["заказы боты", "фриланс заказы", "фриланс", "работа для программистов", "заказы на разработку",
+            "поиск исполнителей", "it заказы", "разработчики телеграм ботов", "чат-боты заказы", "ии агенты заказы",
+            "freelance", "freelance jobs", "remote jobs", "telegram bot jobs", "telegram developers",
+            "hire developer", "python jobs", "ai jobs", "automation jobs", "web3 jobs", "crypto jobs",
+            "no code jobs", "n8n", "chatgpt jobs", "mini app developers", "bot developers"]
+MAX_DISCOVER = 45         # сколько найденных каналов просматривать за один запуск
+MIN_MEMBERS = 300         # совсем маленькие каналы пропускаем
+SKIP_TITLE = ["курс", "обучен", "школа", "академи", "course", "bootcamp", "giveaway", "casino", "bet", "signals", "сигнал"]
 
 TOPIC_RE = re.compile(
     r"(?<![а-яёa-z])(бот(?:а|у|ом|е|ы|ов|ам|ами|ах)?|чат-?бот\w*|телеграм-?бот\w*|tg-?бот\w*|bot|bots|"
@@ -109,8 +120,9 @@ def ai_filter(items, note):
         chunk = items[i:i + 10]
         body = "\n\n".join(f"[{n}] {clean(x[3], 400)}" for n, x in enumerate(chunk, 1))
         prompt = ("Ты помогаешь разработчику Telegram-ботов и ИИ-агентов отбирать заказы. Ниже сообщения из Telegram. "
-                  "Выбери только те, где человек или компания ЗАКАЗЫВАЕТ разработку, доработку или настройку "
-                  "Telegram-бота, чат-бота, ИИ-агента или автоматизации с ботом (ищет исполнителя). "
+                  "Выбери те, где человек или компания ЗАКАЗЫВАЕТ или, возможно, ищет исполнителя на разработку, доработку или "
+                  "настройку Telegram-бота, чат-бота, ИИ-агента, парсера или автоматизации (если сомневаешься, выбирай). "
+                  "Сообщения могут быть на английском. "
                   "НЕ выбирай: рекламу услуг исполнителей, курсы, вакансии других профессий (сварка, авто, строительство), "
                   "продажу, обсуждения, вопросы без заказа. Ответь ТОЛЬКО номерами через запятую, например: 1,4. "
                   "Если подходящих нет, ответь: 0.\n\n" + body)
@@ -224,23 +236,142 @@ async def collect(hours):
             except Exception as e:
                 notes.append(f"Поиск «{q}»: сбой ({type(e).__name__}).")
             await asyncio.sleep(2)
-        for ch in CHANNELS:
+        # 1) ищем публичные каналы и группы по названию (вступать не нужно)
+        found = {}
+        try:
+            from telethon.tl import functions, types
+            for q in DISCOVER:
+                try:
+                    res = await client(functions.contacts.SearchRequest(q=q, limit=25))
+                except errors.FloodWaitError as e:
+                    notes.append(f"Поиск каналов остановлен: Telegram просит подождать {e.seconds} с.")
+                    break
+                except Exception:
+                    continue
+                for c in res.chats:
+                    uname = getattr(c, "username", None)
+                    title = (getattr(c, "title", "") or "").lower()
+                    members = getattr(c, "participants_count", 0) or 0
+                    if (isinstance(c, types.Channel) and uname and uname not in found and members >= MIN_MEMBERS
+                            and not any(w in title for w in SKIP_TITLE)):
+                        found[uname] = members
+                await asyncio.sleep(1.5)
+        except Exception as e:
+            notes.append(f"Поиск каналов: сбой ({type(e).__name__}).")
+        extra = [u for u, _ in sorted(found.items(), key=lambda kv: -kv[1]) if u not in CHANNELS][:MAX_DISCOVER]
+        # 2) читаем историю этих каналов и заданного списка, не вступая
+        per_source = {}
+        scanned = 0
+        for ch in CHANNELS + extra:
+            before = len(hits)
             try:
                 chat = await client.get_entity(ch)
-                async for m in client.iter_messages(chat, limit=150):
+                async for m in client.iter_messages(chat, limit=120):
                     if m.date < since:
                         break
                     take(m, chat)
+                scanned += 1
             except errors.FloodWaitError as e:
                 notes.append(f"Telegram просит подождать {e.seconds} с на каналах.")
                 break
-            except Exception as e:
-                notes.append(f"@{ch}: не открылся ({type(e).__name__}).")
+            except Exception:
+                pass
+            if len(hits) > before:
+                per_source[ch] = len(hits) - before
             await asyncio.sleep(1)
+        notes.append(f"Найдено публичных каналов: {len(found)}, просмотрено: {scanned}.")
+        if per_source:
+            top = sorted(per_source.items(), key=lambda kv: -kv[1])[:5]
+            notes.append("Где больше всего заказов: " + ", ".join(f"@{u} ({n})" for u, n in top) + ".")
     finally:
         await client.disconnect()
     hits.sort(key=lambda x: x[0], reverse=True)
     return hits, offers, bad, notes
+
+
+UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"}
+
+
+def _get(url, **kw):
+    return requests.get(url, headers=UA, timeout=25, **kw)
+
+
+def collect_web(hours, notes):
+    """Дополнительные источники без Telegram: Hacker News, Reddit (r/forhire), Habr Freelance.
+    Каждый источник независим: если сайт не пускает, пишем пометку и идём дальше."""
+    import html as _html
+    import time as _time
+    since_ts = _time.time() - hours * 3600
+    hits, seen = [], set()
+
+    def add(ts, where, link, txt):
+        key = re.sub(r"\W+", "", txt.lower())[:120]
+        if not key or key in seen:
+            return
+        seen.add(key)
+        if classify(txt) == "ok":
+            hits.append((datetime.datetime.fromtimestamp(ts, datetime.timezone.utc), where, link, txt))
+
+    # Hacker News (мировые заказы и вакансии, открытый API)
+    try:
+        n = 0
+        for q in ("telegram bot developer", "hire telegram bot", "ai agent developer freelance", "chatbot developer needed"):
+            r = _get("https://hn.algolia.com/api/v1/search_by_date",
+                     params={"query": q, "tags": "comment", "numericFilters": f"created_at_i>{int(since_ts)}",
+                             "hitsPerPage": 30})
+            for h in r.json().get("hits", []):
+                txt = _html.unescape(re.sub(r"<[^>]+>", " ", h.get("comment_text") or ""))
+                add(h.get("created_at_i") or since_ts, "Hacker News", f"https://news.ycombinator.com/item?id={h.get('objectID')}", txt)
+                n += 1
+        notes.append(f"Hacker News: просмотрено {n}.")
+    except Exception as e:
+        notes.append(f"Hacker News недоступен ({type(e).__name__}).")
+
+    # Reddit: r/forhire и похожие (лента RSS)
+    try:
+        n = 0
+        for sub in ("forhire", "slavelabour", "DoneDirtCheap"):
+            for q in ("telegram bot", "chatbot", "ai agent"):
+                r = _get(f"https://www.reddit.com/r/{sub}/search.rss",
+                         params={"q": q, "restrict_sr": "on", "sort": "new", "t": "month"})
+                if r.status_code != 200:
+                    raise RuntimeError(f"код {r.status_code}")
+                for e in re.findall(r"<entry>(.*?)</entry>", r.text, re.S):
+                    t = _html.unescape(re.sub(r"<[^>]+>", " ", (re.search(r"<title>(.*?)</title>", e, re.S) or [0, ""])[1]))
+                    body = _html.unescape(re.sub(r"<[^>]+>", " ", _html.unescape((re.search(r"<content[^>]*>(.*?)</content>", e, re.S) or [0, ""])[1])))
+                    lm = re.search(r'<link[^>]*href="([^"]+)"', e)
+                    um = re.search(r"<updated>(.*?)</updated>", e)
+                    try:
+                        ts = datetime.datetime.fromisoformat(um.group(1)).timestamp()
+                    except Exception:
+                        ts = since_ts
+                    if ts < since_ts or "[for hire]" in t.lower():
+                        continue
+                    n += 1
+                    add(ts, f"Reddit r/{sub}", lm.group(1) if lm else "", (t + ". " + body).strip())
+        notes.append(f"Reddit: просмотрено {n}.")
+    except Exception as e:
+        notes.append(f"Reddit недоступен ({type(e).__name__}: {e}).")
+
+    # Habr Freelance (русскоязычные заказы)
+    try:
+        n = 0
+        for q in ("бот", "telegram бот", "ии агент"):
+            r = _get("https://freelance.habr.com/tasks", params={"q": q})
+            if r.status_code != 200:
+                raise RuntimeError(f"код {r.status_code}")
+            for href, title in re.findall(r'<a[^>]+href="(/tasks/\d+)"[^>]*>\s*([^<]{8,200}?)\s*</a>', r.text):
+                title = _html.unescape(title)
+                n += 1
+                key = re.sub(r"\W+", "", title.lower())[:120]
+                if key in seen or not TOPIC_RE.search(title.lower()) or any(o in title.lower() for o in OFFER):
+                    continue
+                seen.add(key)
+                hits.append((datetime.datetime.now(datetime.timezone.utc), "Хабр Фриланс", "https://freelance.habr.com" + href, title))
+        notes.append(f"Хабр Фриланс: просмотрено {n}.")
+    except Exception as e:
+        notes.append(f"Хабр Фриланс недоступен ({type(e).__name__}: {e}).")
+    return hits
 
 
 def send(text):
@@ -253,20 +384,26 @@ def send(text):
 
 
 def main(argv):
-    hours = int(argv[0]) if argv and argv[0].isdigit() else 48
+    hours = int(argv[0]) if argv and argv[0].isdigit() else 168
     hits, offers, bad, notes = asyncio.run(collect(hours))
+    hits = hits + collect_web(max(hours, 168), notes)
+    before = list(hits)
     hits = ai_filter(hits, notes)
+    rejected = [x for x in before if x not in hits]
     hits = translate(hits[:MAX_SHOW + 3], notes) + hits[MAX_SHOW + 3:]
     head = (f"🤖 Заказчики на ботов и ИИ-агентов за {hours} ч (весь мир, русский и английский): нашёл {len(hits)}. "
             f"Отсеял рекламу исполнителей: {offers}, подозрительных: {bad}.")
-    send(head + ("\n" + "\n".join(notes[:5]) if notes else ""))
+    send(head + ("\n" + "\n".join(notes[:8]) if notes else ""))
     for d, where, link, txt in hits[:MAX_SHOW]:
         p = price_of(txt)
         send(f"📌 {where}" + (f"  💰 {p}" if p else "") + f"\n{clean(txt)}" + (f"\n\n{link}" if link else ""))
     if len(hits) > MAX_SHOW:
         send(f"Показаны первые {MAX_SHOW} из {len(hits)}.")
     if not hits:
-        send("Сейчас свежих заказов нет. Попробуй позже или увеличь период: python bots_feed.py 120")
+        send("Сейчас подходящих заказов нет. Попробуй позже или напиши: «заказы на ботов за 14 дней».")
+        if rejected:
+            send("Что я отсеял (на случай, если ИИ ошибся):\n\n" +
+                 "\n\n".join(f"• {w}: {clean(t, 160)}" for _, w, _, t in rejected[:6]))
     send("⚠️ Перед откликом: не плати вперёд, не вноси залог, не уходи по незнакомым ссылкам. "
          "Отвечай коротко: что сделаешь, за какой срок, цена, пример похожего бота.")
     print(f"Готово: найдено {len(hits)}, реклама {offers}, подозрительных {bad}")
