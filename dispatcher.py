@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FIND_VERBS = ("найд", "най", "ищ", "поищ", "поиск", "покаж", "посмотр", "проверь", "собер", "подбер")
 STOP = {"поищи", "найди", "найти", "ищи", "ищу", "покажи", "посмотри", "пожалуйста", "на", "окру", "okru", "мне",
         "в", "объявления", "объявление", "ру", "ru", "там", "а", "и", "все", "всё", "что", "есть", "какие"}
-MODE_MODULES = ("okrumenu", "socialmenu", "extramenu", "proxymenu", "sitecheck")
+MODE_MODULES = ("okrumenu", "socialmenu", "extramenu", "proxymenu", "regionmenu", "sitecheck")
 
 
 def _low(text):
@@ -72,13 +72,18 @@ def classify(text):
     if (re.search(r"заказ|заказчик|клиент|работ", low) and not re.search(r"сварк|электрик", low)
             and re.search(r"(?<![а-я])бот|агент|(?<![а-я])ии(?![а-я])|нейро", low)):
         return "bots_feed", {"hours": hours_of(low)}
-    if re.search(r"собер|обнов|найд|состав", low) and re.search(r"канал|чат", low) and re.search(r"армавир|город", low):
+    if re.search(r"(?<![а-я])(район|радиус|вокруг|в радиусе)", low) and re.search(r"\d{1,3}\s*(км|километр)", low) \
+            and not re.search(r"заказ|найд|ищи|поищи", low):
+        return "region", {"text": text}
+    if re.search(r"собер|обнов|найд|состав", low) and re.search(r"канал|чат", low) and re.search(r"армавир|город|район", low):
         return "channels", {}
     if re.search(r"сварк|электрик|армавир", low) and re.search(r"заказ|работ|клиент|заявк", low):
-        return "city_feed", {"hours": hours_of(low, 72)}
+        return "city_feed", {"hours": hours_of(low, 72), "text": text}
     if re.search(r"окру|okru", low) and re.search("|".join(FIND_VERBS), low):
         q = okru_query(text)
         return ("okru", {"query": q}) if q else None
+    if re.search(r"заказ|заказчик|клиент|на какие работ|какая работа|где работа", low):
+        return "ask_orders", {}
     return None
 
 
@@ -145,11 +150,28 @@ def run(action, p, send):
         if not _spawn("bots_feed.py", p["hours"]):
             return "Не нашёл bots_feed.py в боте."
         return f"🤖 Понял: ищу заказы на ботов и ИИ-агентов за {p['hours']} ч. Результаты придут сообщениями."
+    if action == "ask_orders":
+        return ("Уточни, какие заказы искать. Напиши, например:\n"
+                "• «заказы на ботов за 3 дня»\n"
+                "• «заказы на сварку и электрику» (по твоему району, смотри «📍 Мой район»)\n"
+                "• «найди на Окру велосипед до 5000»")
+    if action == "region":
+        import regionmenu
+        d = regionmenu.set_from_phrase(p["text"])
+        if not d:
+            return None
+        return "✅ Понял. " + regionmenu.status_text(d)
     if action == "channels":
         if not _spawn("channels.py"):
             return "Не нашёл channels.py в боте."
         return "📚 Понял: собираю список городских каналов Армавира, это 3–6 минут. Пришлю таблицу и топ-10."
     if action == "city_feed":
+        if re.search(r"\d{1,3}\s*(км|километр)", p.get("text", "").lower()) or "вокруг" in p.get("text", "").lower():
+            try:
+                import regionmenu
+                regionmenu.set_from_phrase(p["text"])
+            except Exception:
+                pass
         if not os.path.exists(os.path.join(HERE, "city_feed.py")):
             return "Не нашёл city_feed.py в боте."
         if _have_channels():
