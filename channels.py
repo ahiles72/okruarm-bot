@@ -79,6 +79,26 @@ async def search(city, words, log=print):
     return rows, notes
 
 
+def search_region():
+    """Если в боте настроен «Мой район», ищет каналы по ближайшим городам в радиусе (до 8 городов)."""
+    try:
+        import regionmenu
+        d = regionmenu.load()
+        names = [n for n, _ in regionmenu.towns(d)][:8]
+        label = f"{d['city']} и окрестности ({d['radius']} км)" if len(names) > 1 else d["city"]
+    except Exception:
+        names, label = [DEFAULT_CITY], DEFAULT_CITY
+    words = DEFAULT_WORDS if len(names) == 1 else ["электрик", "сварка", "услуги", "объявления"]
+    merged, notes = {}, []
+    for n in names:
+        rows, nt = asyncio.run(search(n, words))
+        notes += [f"{n}: {x}" for x in nt]
+        for r in rows:
+            merged.setdefault(r["username"], r)
+    rows = sorted(merged.values(), key=lambda r: -r["members"])
+    return rows, notes, label
+
+
 def save_csv(rows, path):
     cols = [("title", "Название"), ("username", "Username"), ("link", "Ссылка"), ("members", "Участники"),
             ("type", "Тип"), ("last_post", "Последний пост"), ("query", "Найдено по запросу")]
@@ -112,9 +132,11 @@ def send_tg(text, path):
 
 
 def main(argv):
-    city = argv[0] if argv else DEFAULT_CITY
-    words = argv[1:] or DEFAULT_WORDS
-    rows, notes = asyncio.run(search(city, words))
+    if argv:
+        city, words = argv[0], argv[1:] or DEFAULT_WORDS
+        rows, notes = asyncio.run(search(city, words))
+    else:
+        rows, notes, city = search_region()
     path = os.path.expanduser(f"~/channels_{time.strftime('%Y%m%d_%H%M')}.csv")
     save_csv(rows, path)
     st = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state")   # на GitHub эта папка сохраняется между запусками

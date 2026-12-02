@@ -28,22 +28,33 @@ QUERIES = [
     "ищу разработчика бота", "требуется разработчик телеграм бота", "сделать телеграм бота",
     "разработать бота", "заказать бота", "нужен ИИ агент", "нужен ai агент",
     "нужен бот с ChatGPT", "нужна автоматизация telegram",
+    # английский: заказы со всего мира
+    "need a telegram bot", "looking for telegram bot developer", "hire telegram bot developer",
+    "need a chatbot developer", "looking for ai agent developer", "hire ai agent developer",
+    "need an ai agent", "build me a telegram bot", "telegram bot developer needed",
+    "need automation developer", "looking for chatgpt bot developer", "need a discord bot",
+    "freelance telegram bot", "need ai automation n8n",
 ]
 # каналы с заказами для разработчиков (если какой-то не откроется, скрипт просто пропустит его)
-CHANNELS = ["it_orders", "programming_jobs", "freelance_jobs_ru", "freetasks", "jobs_start",
+CHANNELS = ["it_orders", "freelance_jobs_ru", "freetasks", "jobs_start",
             "frilanser_vacansii", "freelancce", "jobi_jobs", "proffreelancee"]
 
 TOPIC_RE = re.compile(
     r"(?<![а-яёa-z])(бот(?:а|у|ом|е|ы|ов|ам|ами|ах)?|чат-?бот\w*|телеграм-?бот\w*|tg-?бот\w*|bot|bots|"
     r"агент(?:а|у|ом|е|ы|ов|ам)?|ии-?агент\w*|ai-?агент\w*|agent|ии|ai|gpt|чатгпт|chatgpt|нейросет\w*|нейронк\w*|"
-    r"n8n|aiogram|telethon|mini ?app|мини-?апп\w*)(?![а-яёa-z])", re.I)
+    r"n8n|aiogram|telethon|mini ?app|мини-?апп\w*|automation|llm|openai|zapier|scraper)(?![а-яёa-z])", re.I)
 ASK = ["нужен", "нужна", "нужно", "ищу", "ищем", "требуется", "требуются", "надо", "необходим",
-       "сделать", "разработать", "создать", "написать", "заказ", "заказать", "доработ", "бюджет", "оплат"]
+       "сделать", "разработать", "создать", "написать", "заказ", "заказать", "доработ", "бюджет", "оплат",
+       "need", "looking for", "hire", "hiring", "wanted", "seeking", "require", "budget", "paid", "build me",
+       "can anyone", "who can", "developer needed"]
 # так пишут сами исполнители и рекламщики: это не заказчики
 OFFER = ["делаю ботов", "разрабатываю", "создаю ботов", "пишу ботов", "предлагаю", "мои услуги", "наши услуги",
          "портфолио", "под ключ от", "студия", "мы делаем", "мы разрабатываем", "закажите у нас", "закажи у нас",
          "обращайтесь", "пишите в лс", "услуги по", "конструктор", "курс", "обучен", "научу", "мастер-класс",
-         "вебинар", "подпишись", "розыгрыш", "скидк", "акция"]
+         "вебинар", "подпишись", "розыгрыш", "скидк", "акция",
+         "i can build", "i build", "i develop", "i will build", "i'll build", "my services", "portfolio", "dm me",
+         "hire me", "available for", "we build", "we develop", "our services", "agency", "bootcamp", "course",
+         "giveaway", "i make bots", "i create bots", "inbox me"]
 BAD = ["предоплат", "оплата вперёд", "оплата вперед", "вложени", "пассивн", "без опыта", "ставки", "ставку",
        "арбитраж", "схема", "пирамид", "депозит", "взнос", "залог", "наберём команду", "набираем команду",
        "быстрый заработок", "заработок от"]
@@ -118,6 +129,41 @@ def ai_filter(items, note):
     else:
         note.append(f"ИИ-проверка: из {len(items)} оставил {len(keep)}.")
     return keep
+
+
+CYR = re.compile(r"[а-яё]", re.I)
+
+
+def translate(items, note):
+    """Сообщения не на русском переводит на русский (через ИИ). При сбое оставляет оригинал."""
+    todo = [i for i, x in enumerate(items) if len(CYR.findall(x[3])) < max(5, len(x[3]) * 0.1)]
+    if not todo:
+        return items
+    try:
+        import bot_core
+        ask = bot_core.ask_ai_once
+    except BaseException:
+        note.append("Перевод недоступен, показываю оригинал.")
+        return items
+    out = list(items)
+    ok = 0
+    for k in range(0, len(todo), 8):
+        idx = todo[k:k + 8]
+        body = "\n\n".join(f"[{n}] {clean(items[i][3], 500)}" for n, i in enumerate(idx, 1))
+        prompt = ("Переведи каждое сообщение на русский язык кратко и точно, сохрани цены, сроки, имена и контакты. "
+                  "Ответ строго в формате: [1] перевод, [2] перевод и так далее, без пояснений.\n\n" + body)
+        try:
+            ans = ask(prompt) or ""
+        except BaseException:
+            ans = ""
+        parts = {int(n): t.strip() for n, t in re.findall(r"\[(\d+)\]\s*(.*?)(?=\n\s*\[\d+\]|\Z)", ans, re.S)}
+        for n, i in enumerate(idx, 1):
+            if parts.get(n):
+                d, where, link, orig = items[i]
+                out[i] = (d, where, link, f"🌐 {parts[n]}\n\nОригинал: {clean(orig, 160)}")
+                ok += 1
+    note.append(f"Перевод на русский: {ok} из {len(todo)}.")
+    return out
 
 
 def price_of(txt):
@@ -210,7 +256,8 @@ def main(argv):
     hours = int(argv[0]) if argv and argv[0].isdigit() else 48
     hits, offers, bad, notes = asyncio.run(collect(hours))
     hits = ai_filter(hits, notes)
-    head = (f"🤖 Заказчики на ботов и ИИ-агентов за {hours} ч: нашёл {len(hits)}. "
+    hits = translate(hits[:MAX_SHOW + 3], notes) + hits[MAX_SHOW + 3:]
+    head = (f"🤖 Заказчики на ботов и ИИ-агентов за {hours} ч (весь мир, русский и английский): нашёл {len(hits)}. "
             f"Отсеял рекламу исполнителей: {offers}, подозрительных: {bad}.")
     send(head + ("\n" + "\n".join(notes[:5]) if notes else ""))
     for d, where, link, txt in hits[:MAX_SHOW]:

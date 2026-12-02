@@ -77,7 +77,8 @@ def classify(text):
         return "region", {"text": text}
     if re.search(r"собер|обнов|найд|состав", low) and re.search(r"канал|чат", low) and re.search(r"армавир|город|район", low):
         return "channels", {}
-    if re.search(r"сварк|электрик|армавир", low) and re.search(r"заказ|работ|клиент|заявк", low):
+    if re.search(r"сварк|электрик|армавир|муж на час|мужа на час|мелк\w+ (работ|ремонт)|подработк|полк[уиа]|кран|сантех",
+                 low) and re.search(r"заказ|работ|клиент|заявк|найд|ищи|поищи", low):
         return "city_feed", {"hours": hours_of(low, 72), "text": text}
     if re.search(r"окру|okru", low) and re.search("|".join(FIND_VERBS), low):
         q = okru_query(text)
@@ -175,8 +176,8 @@ def run(action, p, send):
         if not os.path.exists(os.path.join(HERE, "city_feed.py")):
             return "Не нашёл city_feed.py в боте."
         if _have_channels():
-            _spawn("city_feed.py")
-            return "🛠 Понял: ищу заказы на сварку и электрику в чатах Армавира. Результаты придут сообщениями."
+            _spawn("city_feed.py", p.get("hours", 72))
+            return "🛠 Понял: ищу заказы рядом с тобой (сварка, электрика, мелкие работы). Результаты придут сообщениями."
 
         def chain():      # списка каналов ещё нет: сначала собираем, потом ищем заказы
             try:
@@ -184,7 +185,7 @@ def run(action, p, send):
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except Exception:
                 pass
-            _spawn("city_feed.py")
+            _spawn("city_feed.py", p.get("hours", 72))
         threading.Thread(target=chain, daemon=True).start()
         return ("🛠 Понял. Списка городских каналов ещё нет, сначала соберу его (3–6 минут), потом найду заказы "
                 "на сварку и электрику. Всё придёт сообщениями.")
@@ -212,15 +213,100 @@ def run(action, p, send):
     return None
 
 
+BTN_AGENT = "🧠 Агент"
+BTN_BACK = "⬅️ В меню"
+BTN_A_BOTS = "🤖 Заказы на ботов (мир)"
+BTN_A_NEAR = "🛠 Работа рядом"
+STATE_FILE = os.path.join(HERE, "state", "agent_mode.json")
+AGENT_HELP = ("🧠 Режим агента. Пиши мне задачу обычными словами, я сам найду и отберу:\n"
+              "• «найди заказы на ботов и ИИ-агентов» (весь мир, на русском и английском, с переводом)\n"
+              "• «найди работу рядом» (сварка, электрика, мелкие работы, твой район)\n"
+              "• «найди на Окру велосипед до 5000»\n"
+              "• «вокруг Новокубанска 30 км» (поменять район)\n"
+              "Вернуться к обычному боту: «⬅️ В меню».")
+
+
+def _kb(rows):
+    return {"keyboard": [[{"text": t} for t in row] for row in rows], "resize_keyboard": True}
+
+
+AGENT_KB = _kb([[BTN_A_BOTS, BTN_A_NEAR], [BTN_BACK]])
+
+
+def agent_on():
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            return bool(json.load(f).get("on"))
+    except (OSError, ValueError):
+        return False
+
+
+def set_agent(v):
+    try:
+        os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+        with open(STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump({"on": bool(v)}, f)
+    except OSError:
+        pass
+
+
+def _main_buttons():
+    """Подписи кнопок главного меню бота (чтобы нажатие любой из них выводило из режима агента)."""
+    out = set()
+    try:
+        kb = sys.modules["myprofile"].MAIN_KB
+        rows = kb.get("keyboard", []) if isinstance(kb, dict) else kb
+        for row in rows:
+            for b in row:
+                out.add(b.get("text") if isinstance(b, dict) else str(b))
+    except Exception:
+        pass
+    return out
+
+
+def _send_kb(text, kb, chat_id):
+    import requests
+    token = getattr(sys.modules.get("bot_core"), "TG_TOKEN", "")
+    requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                  data={"chat_id": chat_id, "text": text[:4000], "reply_markup": json.dumps(kb)}, timeout=30)
+
+
+def _main_kb():
+    try:
+        return sys.modules["okrumenu"]._main_kb()
+    except Exception:
+        kb = getattr(sys.modules.get("myprofile"), "MAIN_KB", None)
+        return kb if isinstance(kb, dict) else None
+
+
 def handle_text(text, chat_id, send):
-    """Возвращает True, если фраза была командой и действие запущено."""
+    """Возвращает True, если сообщение обработано агентом. Агент работает только в режиме «🧠 Агент»:
+    так обычный бот (кнопки, объявления) и агент не путаются."""
+    t = (text or "").strip()
+    if t == BTN_AGENT:
+        set_agent(True)
+        _send_kb(AGENT_HELP, AGENT_KB, chat_id)
+        return True
+    if not agent_on():
+        return False
+    if t == BTN_BACK:
+        set_agent(False)
+        _send_kb("Вернулся в меню бота.", _main_kb() or {"remove_keyboard": True}, chat_id)
+        return True
+    if t.startswith("/") or t in _main_buttons():
+        set_agent(False)               # нажата кнопка обычного бота: агент уступает ему
+        return False
     if mode_active():
         return False
-    found = classify(text) or ai_classify(text)
-    if not found:
-        return False
-    reply = run(found[0], found[1], send)
-    if reply:
-        send(reply)
+    if t == BTN_A_BOTS:
+        found = ("bots_feed", {"hours": 48})
+    elif t == BTN_A_NEAR:
+        found = ("city_feed", {"hours": 72, "text": ""})
+    else:
+        found = classify(t) or ai_classify(t)
+    if not found or found[0] == "ask_orders":
+        send(AGENT_HELP if not found else (run(found[0], found[1], send) or AGENT_HELP))
         return True
-    return False
+    reply = run(found[0], found[1], send)
+    send(reply or AGENT_HELP)
+    return True
