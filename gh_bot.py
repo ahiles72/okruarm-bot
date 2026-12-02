@@ -21,8 +21,8 @@ os.chdir(HERE)
 sys.path.insert(0, HERE)
 STATE = os.path.join(HERE, "state")
 STATE_FILES = ["bump_times.json", "profile.json", "history.json", "leads_state.json",
-               "models_cache.json", "autobump_state.json", "proxy.json", "modes.json"]
-MODE_MODULES = ["okrumenu", "socialmenu", "extramenu", "sitecheck", "myprofile", "proxymenu"]
+               "models_cache.json", "autobump_state.json", "proxy.json", "region.json", "modes.json"]
+MODE_MODULES = ["okrumenu", "socialmenu", "extramenu", "sitecheck", "myprofile", "proxymenu", "regionmenu"]
 MODE_NAME = re.compile(r"^_(st|site_\w+|wait\w*)$")
 LOOP_SECONDS = int(os.environ.get("LOOP_SECONDS", "0") or 0)
 HARD_EXTRA = 600          # сколько ещё можно дожидаться фоновых задач после основного времени
@@ -72,13 +72,21 @@ def prepare():
 
 
 def apply_patches():
-    """Применяет установщики кнопок (install_proxy.py), если они лежат в репозитории: так обновлять бота можно
-    просто загрузкой файлов на сайте GitHub. Установщики безопасно запускать много раз."""
-    for name in ("install_proxy.py",):
-        if os.path.exists(os.path.join(HERE, name)) and os.path.exists(os.path.join(HERE, "proxymenu.py")):
+    """Применяет установщики кнопок: install_proxy.py и любые patch_*.py из репозитория. Так новые кнопки появляются,
+    когда ты присылаешь файл боту в Telegram. Установщики безопасно запускать много раз."""
+    import glob
+    names = ["install_proxy.py"] + sorted(os.path.basename(p) for p in glob.glob(os.path.join(HERE, "patch_*.py")))
+    for name in names:
+        if not os.path.exists(os.path.join(HERE, name)):
+            continue
+        if name == "install_proxy.py" and not os.path.exists(os.path.join(HERE, "proxymenu.py")):
+            continue
+        try:
             r = subprocess.run([sys.executable, name], cwd=HERE, capture_output=True, text=True, timeout=60)
             if r.returncode != 0:
                 log(f"установщик {name} не применился (код {r.returncode})")
+        except Exception as e:
+            log(f"установщик {name}: {type(e).__name__}")
 
 
 def save_state():
