@@ -384,9 +384,9 @@ def send(text):
 
 
 def main(argv):
-    hours = int(argv[0]) if argv and argv[0].isdigit() else 168
+    hours = int(argv[0]) if argv and argv[0].isdigit() else 72
     hits, offers, bad, notes = asyncio.run(collect(hours))
-    hits = hits + collect_web(max(hours, 168), notes)
+    hits = hits + collect_web(hours, notes)
     before = list(hits)
     hits = ai_filter(hits, notes)
     rejected = [x for x in before if x not in hits]
@@ -396,7 +396,9 @@ def main(argv):
     send(head + ("\n" + "\n".join(notes[:8]) if notes else ""))
     for d, where, link, txt in hits[:MAX_SHOW]:
         p = price_of(txt)
-        send(f"📌 {where}" + (f"  💰 {p}" if p else "") + f"\n{clean(txt)}" + (f"\n\n{link}" if link else ""))
+        when = (d + datetime.timedelta(hours=3)).strftime("%d.%m %H:%M")
+        send(f"📌 {where}  📅 {when}" + (f"  💰 {p}" if p else "") + f"\n{clean(txt)}"
+             + (f"\n\n{link}" if link else "") + "\n(перед откликом проверь, что заказ не в архиве)")
     if len(hits) > MAX_SHOW:
         send(f"Показаны первые {MAX_SHOW} из {len(hits)}.")
     if not hits:
