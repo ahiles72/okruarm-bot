@@ -59,6 +59,14 @@ TOPIC_RE = re.compile(
     r"(?<![а-яёa-z])(бот(?:а|у|ом|е|ы|ов|ам|ами|ах)?|чат-?бот\w*|телеграм-?бот\w*|tg-?бот\w*|bot|bots|"
     r"агент(?:а|у|ом|е|ы|ов|ам)?|ии-?агент\w*|ai-?агент\w*|agent|ии|ai|gpt|чатгпт|chatgpt|нейросет\w*|нейронк\w*|"
     r"n8n|aiogram|telethon|mini ?app|мини-?апп\w*|automation|llm|openai|zapier|scraper)(?![а-яёa-z])", re.I)
+DIGEST = ["дизайнер", "smm", "таргетолог", "копирайтер", "монтажер", "монтажёр", "photoshop", "#вакансия", "reels",
+          "designer", "video editor", "copywriter"]
+# покупатель: «нужен / ищу / looking for» рядом со словом про бота, агента, автоматизацию
+BUY = re.compile(r"(нужен|нужна|нужны|нужно|ищу|ищем|требуется|требуются|необходим\w*|надо|хочу|заказать|заказ|"
+                 r"need|needs|looking for|seeking|hire|hiring|wanted|want|require\w*|build me|"
+                 r"сделать|разработать|создать|написать|настроить|доработать)"
+                 r"[^\n]{0,80}?(бот|bot|агент|agent|автоматизац|automation|парсер|scraper|n8n|чат-?бот|chatbot|"
+                 r"нейросет|chatgpt|gpt|mini ?app|мини-?апп)", re.I)
 STRONG = re.compile(r"(?<![а-яёa-z])(бот\w*|чат-?бот\w*|телеграм-?бот\w*|tg-?бот\w*|bots?|агент\w*|ии-?агент\w*|ai-?агент\w*|"
                     r"agents?|chatgpt|gpt|чатгпт|нейросет\w*|n8n|aiogram|telethon|mini ?app|мини-?апп\w*|automation|автоматизац\w*|"
                     r"парсер\w*|scraper)(?![а-яёa-z])", re.I)
@@ -67,7 +75,8 @@ ASK = ["нужен", "нужна", "нужно", "ищу", "ищем", "треб
        "need", "looking for", "hire", "hiring", "wanted", "seeking", "require", "budget", "paid", "build me",
        "can anyone", "who can", "developer needed"]
 # так пишут сами исполнители и рекламщики: это не заказчики
-OFFER = ["превращаем идеи", "под любые задачи", "-10%", "обсудим", "мы создаём", "мы создаем", "наши разработчики",
+OFFER = ["пишу код", "делаю:", "делаю ", "я разработчик", "я программист", "python-разработчик |", "разработчик |", "мои работы", "беру заказы", "возьму", "выполню", "готов взять", "резюме", "#резюме", "ищу работу", "ищу заказы",
+         "ищу клиентов", "от 1000", "превращаем идеи", "под любые задачи", "-10%", "обсудим", "мы создаём", "мы создаем", "наши разработчики",
          "делаю ботов", "разрабатываю", "создаю ботов", "пишу ботов", "предлагаю", "мои услуги", "наши услуги",
          "портфолио", "под ключ от", "студия", "мы делаем", "мы разрабатываем", "закажите у нас", "закажи у нас",
          "обращайтесь", "пишите в лс", "услуги по", "конструктор", "курс", "обучен", "научу", "мастер-класс",
@@ -101,13 +110,15 @@ def classify(txt):
         return "no"
     if not TOPIC_RE.search(low) or not STRONG.search(low):
         return "no"
+    if sum(1 for d in DIGEST if d in low) >= 2:
+        return "no"                 # сборник вакансий для дизайнеров, SMM и т. п.
     if any(n in low for n in NOT_IT) and not re.search(r"телеграм|telegram|чат-?бот|aiogram|нейросет|chatgpt|gpt", low):
         return "no"
     if any(b in low for b in BAD):
         return "bad"
     if any(o in low for o in OFFER):
         return "offer"
-    if not any(a in low for a in ASK):
+    if not any(a in low for a in ASK) or not BUY.search(low):
         return "no"
     return "ok"
 
@@ -197,7 +208,7 @@ def translate(items, note):
     return out
 
 
-BATCH_N = 5
+BATCH_N = 4
 
 
 def ai_batch(items, note):
@@ -208,11 +219,10 @@ def ai_batch(items, note):
         return {}
     try:
         import bot_core
-        ask = bot_core.ask_ai_once
     except BaseException as e:
         note.append(f"ИИ недоступен ({type(e).__name__}).")
         return None
-    body = "\n\n".join(f"### {n}\n{clean(x[3], 700)}" for n, x in enumerate(items, 1))
+    body = "\n\n".join(f"### {n}\n{clean(x[3], 550)}" for n, x in enumerate(items, 1))
     prompt = ("Ты помогаешь фрилансеру, который делает Telegram-ботов на Python (есть рабочий бот: сам ищет клиентов в "
               "каналах и на сайтах, поднимает объявления, отвечает с помощью ИИ). Ниже заказы из Telegram и с сайтов, "
               "могут быть на английском. Для КАЖДОГО заказа ответь строго в формате:\n"
@@ -225,35 +235,56 @@ def ai_batch(items, note):
               "есть бюджет, иначе напиши, что назовёшь после уточнения; опыт и портфолио не выдумывай; если заказ не на "
               "русском, добавь после отклика строку --- и русский перевод отклика. Для вердикта «нет» напиши ОТКЛИК: -\n\n"
               + body)
-    ans = None
+    ans, why = None, ""
     for attempt in range(2):
-        try:
-            ans = ask(prompt)
-        except BaseException:
-            ans = None
-        if ans and re.search(r"###\s*\d+", ans):
+        ans, why = _ask_diag(bot_core, prompt)
+        if ans and re.search(r"\d", ans):
             break
-        ans = None
         time.sleep(8)
     if not ans:
-        note.append("ИИ не ответил. Скорее всего, исчерпан дневной лимит бесплатных запросов (около 50 в сутки). "
-                    "Показываю заказы без перевода и черновиков, завтра заработает.")
+        note.append(f"ИИ не ответил ({why or 'причина неизвестна'}). Показываю заказы без перевода и черновиков.")
         return None
+    ans = ans.replace("*", "")
     out = {}
-    for blk in re.split(r"(?m)^\s*###\s*", ans):
-        m = re.match(r"(\d+)\s*\n(.*)", blk.strip(), re.S)
-        if not m:
-            continue
-        n, t = int(m.group(1)), m.group(2)
-        v = re.search(r"ВЕРДИКТ:\s*(\S+)", t)
-        ru = re.search(r"ПЕРЕВОД:\s*(.*?)(?=\n\s*ОТКЛИК:|\Z)", t, re.S)
-        dr = re.search(r"ОТКЛИК:\s*(.*)", t, re.S)
+    heads = list(re.finditer(r"(?im)^[#\s\[]*(?:заказ|order)?\s*(\d+)\s*[\].:)#]*\s*$", ans))
+    for i, h in enumerate(heads):
+        t = ans[h.end(): heads[i + 1].start() if i + 1 < len(heads) else len(ans)]
+        n = int(h.group(1))
+        v = re.search(r"ВЕРДИКТ:\s*(\S+)", t, re.I)
+        ru = re.search(r"ПЕРЕВОД:\s*(.*?)(?=\n\s*ОТКЛИК:|\Z)", t, re.S | re.I)
+        dr = re.search(r"ОТКЛИК:\s*(.*)", t, re.S | re.I)
         ok = not (v and v.group(1).lower().startswith("нет"))
         ru = (ru.group(1).strip() if ru else "")
         dr = (dr.group(1).strip() if dr else "")
         out[n] = (ok, "" if ru in ("-", "—") else ru, "" if dr in ("-", "—") else dr[:1200])
+    if not out:
+        note.append("ИИ ответил не в нужном формате: " + clean(ans, 160))
+        return None
     note.append(f"ИИ проверил {len(out)} из {len(items)} заказов одним запросом.")
     return out
+
+
+def _ask_diag(bot_core, prompt):
+    """Один запрос к ИИ с причиной сбоя: Gemini, потом OpenRouter. Возвращает (ответ, причина)."""
+    ctx = [{"role": "user", "text": prompt}]
+    reasons = []
+    g = getattr(bot_core, "call_gemini_ex", None)
+    o = getattr(bot_core, "call_openrouter_ex", None)
+    try:
+        if g and o:
+            ans, gerr = g(ctx)
+            if ans:
+                return ans, ""
+            reasons.append(f"Gemini: {clean(str(gerr), 90)}")
+            res = o(ctx)
+            if res and res[0]:
+                return res[0], ""
+            reasons.append(f"OpenRouter: {clean(str(res[2] if res and len(res) > 2 else ''), 110)}")
+            return None, "; ".join(reasons)
+        ans = bot_core.ask_ai_once(prompt)
+        return ans, ("" if ans else "пустой ответ")
+    except BaseException as e:
+        return None, f"{type(e).__name__}"
 
 
 def score(x):
