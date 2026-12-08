@@ -59,19 +59,24 @@ TOPIC_RE = re.compile(
     r"(?<![а-яёa-z])(бот(?:а|у|ом|е|ы|ов|ам|ами|ах)?|чат-?бот\w*|телеграм-?бот\w*|tg-?бот\w*|bot|bots|"
     r"агент(?:а|у|ом|е|ы|ов|ам)?|ии-?агент\w*|ai-?агент\w*|agent|ии|ai|gpt|чатгпт|chatgpt|нейросет\w*|нейронк\w*|"
     r"n8n|aiogram|telethon|mini ?app|мини-?апп\w*|automation|llm|openai|zapier|scraper)(?![а-яёa-z])", re.I)
+STRONG = re.compile(r"(?<![а-яёa-z])(бот\w*|чат-?бот\w*|телеграм-?бот\w*|tg-?бот\w*|bots?|агент\w*|ии-?агент\w*|ai-?агент\w*|"
+                    r"agents?|chatgpt|gpt|чатгпт|нейросет\w*|n8n|aiogram|telethon|mini ?app|мини-?апп\w*|automation|автоматизац\w*|"
+                    r"парсер\w*|scraper)(?![а-яёa-z])", re.I)
 ASK = ["нужен", "нужна", "нужно", "ищу", "ищем", "требуется", "требуются", "надо", "необходим",
        "сделать", "разработать", "создать", "написать", "заказ", "заказать", "доработ", "бюджет", "оплат",
        "need", "looking for", "hire", "hiring", "wanted", "seeking", "require", "budget", "paid", "build me",
        "can anyone", "who can", "developer needed"]
 # так пишут сами исполнители и рекламщики: это не заказчики
-OFFER = ["делаю ботов", "разрабатываю", "создаю ботов", "пишу ботов", "предлагаю", "мои услуги", "наши услуги",
+OFFER = ["превращаем идеи", "под любые задачи", "-10%", "обсудим", "мы создаём", "мы создаем", "наши разработчики",
+         "делаю ботов", "разрабатываю", "создаю ботов", "пишу ботов", "предлагаю", "мои услуги", "наши услуги",
          "портфолио", "под ключ от", "студия", "мы делаем", "мы разрабатываем", "закажите у нас", "закажи у нас",
          "обращайтесь", "пишите в лс", "услуги по", "конструктор", "курс", "обучен", "научу", "мастер-класс",
          "вебинар", "подпишись", "розыгрыш", "скидк", "акция",
          "i can build", "i build", "i develop", "i will build", "i'll build", "my services", "portfolio", "dm me",
          "hire me", "available for", "we build", "we develop", "our services", "agency", "bootcamp", "course",
          "giveaway", "i make bots", "i create bots", "inbox me"]
-BAD = ["предоплат", "оплата вперёд", "оплата вперед", "вложени", "пассивн", "без опыта", "ставки", "ставку",
+BAD = ["набор в", "в команду", "в приватную", "баксов", "per week", "в неделю", "связк", "креатив", "creators", "influencer",
+       "блогер", "tiktok", "seo ", " seo", "арбитраж трафика", "заработок на", "предоплат", "оплата вперёд", "оплата вперед", "вложени", "пассивн", "без опыта", "ставки", "ставку",
        "арбитраж", "схема", "пирамид", "депозит", "взнос", "залог", "наберём команду", "набираем команду",
        "быстрый заработок", "заработок от"]
 NOT_IT = ["недвижим", "риелт", "риэлт", "квартир", "страхов", "турагент", "туроператор", "сварщ", "сварк",
@@ -94,7 +99,7 @@ def classify(txt):
     low = (txt or "").lower()
     if len(low) < 25 or len(low) > 2500:
         return "no"
-    if not TOPIC_RE.search(low):
+    if not TOPIC_RE.search(low) or not STRONG.search(low):
         return "no"
     if any(n in low for n in NOT_IT) and not re.search(r"телеграм|telegram|чат-?бот|aiogram|нейросет|chatgpt|gpt", low):
         return "no"
@@ -105,6 +110,9 @@ def classify(txt):
     if not any(a in low for a in ASK):
         return "no"
     return "ok"
+
+
+AI_OK = {"ok": True}
 
 
 def ai_filter(items, note):
@@ -121,8 +129,8 @@ def ai_filter(items, note):
         return items
     keep = []
     done = 0
-    for i in range(0, len(items), 10):
-        chunk = items[i:i + 10]
+    for i in range(0, len(items), 15):
+        chunk = items[i:i + 15]
         body = "\n\n".join(f"[{n}] {clean(x[3], 400)}" for n, x in enumerate(chunk, 1))
         prompt = ("Ты помогаешь разработчику Telegram-ботов и ИИ-агентов отбирать заказы. Ниже сообщения из Telegram. "
                   "Выбери те, где человек или компания ЗАКАЗЫВАЕТ или, возможно, ищет исполнителя на разработку, доработку или "
@@ -131,10 +139,15 @@ def ai_filter(items, note):
                   "НЕ выбирай: рекламу услуг исполнителей, курсы, вакансии других профессий (сварка, авто, строительство), "
                   "продажу, обсуждения, вопросы без заказа. Ответь ТОЛЬКО номерами через запятую, например: 1,4. "
                   "Если подходящих нет, ответь: 0.\n\n" + body)
-        try:
-            ans = ask(prompt)
-        except BaseException:
-            ans = None
+        ans = None
+        for attempt in range(2):
+            try:
+                ans = ask(prompt)
+            except BaseException:
+                ans = None
+            if ans:
+                break
+            time.sleep(6)
         if not ans:
             keep.extend(chunk)          # ИИ не ответил: не теряем заказы
             continue
@@ -142,6 +155,7 @@ def ai_filter(items, note):
         nums = {int(x) for x in re.findall(r"\d+", ans) if 0 < int(x) <= len(chunk)}
         keep.extend(chunk[n - 1] for n in sorted(nums))
     if done == 0:
+        AI_OK["ok"] = False
         note.append("ИИ не ответил (лимиты или нет связи), показываю по ключевым словам.")
     else:
         note.append(f"ИИ-проверка: из {len(items)} оставил {len(keep)}.")
@@ -181,6 +195,71 @@ def translate(items, note):
                 ok += 1
     note.append(f"Перевод на русский: {ok} из {len(todo)}.")
     return out
+
+
+BATCH_N = 5
+
+
+def ai_batch(items, note):
+    """ОДИН запрос к ИИ на несколько заказов сразу: вердикт (заказ или нет), перевод на русский и черновик отклика.
+    Бесплатный ИИ даёт мало запросов в сутки, поэтому запрос один (максимум два, если первый не ответил).
+    Возвращает {номер: (ok, перевод, черновик)} или None, если ИИ не ответил."""
+    if not items:
+        return {}
+    try:
+        import bot_core
+        ask = bot_core.ask_ai_once
+    except BaseException as e:
+        note.append(f"ИИ недоступен ({type(e).__name__}).")
+        return None
+    body = "\n\n".join(f"### {n}\n{clean(x[3], 700)}" for n, x in enumerate(items, 1))
+    prompt = ("Ты помогаешь фрилансеру, который делает Telegram-ботов на Python (есть рабочий бот: сам ищет клиентов в "
+              "каналах и на сайтах, поднимает объявления, отвечает с помощью ИИ). Ниже заказы из Telegram и с сайтов, "
+              "могут быть на английском. Для КАЖДОГО заказа ответь строго в формате:\n"
+              "### номер\nВЕРДИКТ: да или нет (да, если человек или компания ищет исполнителя на разработку бота, "
+              "ИИ-агента, парсера или автоматизации; нет, если это реклама услуг, набор в команду, курсы, вакансия другой "
+              "профессии или не заказ)\n"
+              "ПЕРЕВОД: перевод заказа на русский в 1-3 предложениях (если заказ на русском, напиши «-»)\n"
+              "ОТКЛИК: короткий отклик 4-6 предложений на языке заказа: поздоровайся, своими словами скажи, как понял "
+              "задачу, предложи 2-3 шага, задай 2 уточняющих вопроса; цену и срок назови диапазоном только если в заказе "
+              "есть бюджет, иначе напиши, что назовёшь после уточнения; опыт и портфолио не выдумывай; если заказ не на "
+              "русском, добавь после отклика строку --- и русский перевод отклика. Для вердикта «нет» напиши ОТКЛИК: -\n\n"
+              + body)
+    ans = None
+    for attempt in range(2):
+        try:
+            ans = ask(prompt)
+        except BaseException:
+            ans = None
+        if ans and re.search(r"###\s*\d+", ans):
+            break
+        ans = None
+        time.sleep(8)
+    if not ans:
+        note.append("ИИ не ответил. Скорее всего, исчерпан дневной лимит бесплатных запросов (около 50 в сутки). "
+                    "Показываю заказы без перевода и черновиков, завтра заработает.")
+        return None
+    out = {}
+    for blk in re.split(r"(?m)^\s*###\s*", ans):
+        m = re.match(r"(\d+)\s*\n(.*)", blk.strip(), re.S)
+        if not m:
+            continue
+        n, t = int(m.group(1)), m.group(2)
+        v = re.search(r"ВЕРДИКТ:\s*(\S+)", t)
+        ru = re.search(r"ПЕРЕВОД:\s*(.*?)(?=\n\s*ОТКЛИК:|\Z)", t, re.S)
+        dr = re.search(r"ОТКЛИК:\s*(.*)", t, re.S)
+        ok = not (v and v.group(1).lower().startswith("нет"))
+        ru = (ru.group(1).strip() if ru else "")
+        dr = (dr.group(1).strip() if dr else "")
+        out[n] = (ok, "" if ru in ("-", "—") else ru, "" if dr in ("-", "—") else dr[:1200])
+    note.append(f"ИИ проверил {len(out)} из {len(items)} заказов одним запросом.")
+    return out
+
+
+def score(x):
+    """Грубая оценка заказа без ИИ: бюджет, слова «нужен/ищу», сам бот в тексте."""
+    t = x[3].lower()
+    return (2 if PRICE.search(t) else 0) + min(3, sum(1 for a in ASK if a in t)) + (1 if re.search(r"бот|bot", t) else 0)
 
 
 def price_of(txt):
@@ -418,7 +497,7 @@ def collect_web(hours, notes):
     return hits
 
 
-MAX_DRAFT = 5
+MAX_DRAFT = 3
 # так выглядят сообщения самого бота: их в поиске по всему Telegram пропускаем
 SELF_MARKS = ["📌 @", "черновик отклика", "проверь, что заказ не в архиве", "перед откликом: не плати",
               "заказчики на ботов и ии-агентов за", "понял: ищу заказы", "поиск в telegram закончен"]
@@ -446,7 +525,7 @@ def make_drafts(items, note):
                   "Без воды и громких обещаний. Если заказ не на русском, после отклика добавь строку --- и ниже перевод "
                   "отклика на русский. Выведи только текст.\n\nЗаказ:\n" + clean(txt, 900))
         ans = ""
-        for attempt in range(3):
+        for attempt in range(2):
             try:
                 ans = (ask(prompt) or "").strip()
             except BaseException:
@@ -491,14 +570,30 @@ def main(argv):
             raise
         hits, offers, bad, notes = list(_P["hits"]), 0, 0, list(_P["notes"])
         notes.append(f"Поиск в Telegram оборвался ({type(e).__name__}), показываю найденное.")
-    send(f"🔎 Поиск в Telegram закончен, кандидатов: {len(hits)}. Проверяю и пишу черновики, это ещё 1-3 минуты.")
+    send(f"🔎 Поиск в Telegram закончен, кандидатов: {len(hits)}. Проверяю и пишу черновики, это ещё 1-2 минуты.")
     hits = hits + collect_web(hours, notes)
-    before = list(hits)
-    hits = ai_filter(hits, notes)
-    rejected = [x for x in before if x not in hits]
-    drafts = make_drafts(hits, notes)
-    contacts = {(x[2] or x[3][:40]): CONTACTS.get(x[2], "") for x in hits[:MAX_DRAFT]}
-    hits = translate(hits[:MAX_SHOW + 3], notes) + hits[MAX_SHOW + 3:]
+    hits.sort(key=lambda x: (score(x), x[0]), reverse=True)
+    top, rest = hits[:BATCH_N], hits[BATCH_N:]
+    res = ai_batch(top, notes)
+    drafts, rejected, checked = {}, [], []
+    if res is None:
+        checked = top
+    else:
+        for n, x in enumerate(top, 1):
+            ok, ru, dr = res.get(n, (True, "", ""))
+            if not ok:
+                rejected.append(x)
+                continue
+            d, where, link, txt = x
+            if ru:
+                txt = f"🌐 {ru}\n\nОригинал: {clean(txt, 160)}"
+            if dr:
+                drafts[link or txt[:40]] = dr
+            checked.append((d, where, link, txt))
+    if rest and res is not None:
+        notes.append("Остальные заказы ниже показаны без проверки ИИ (бережём дневной лимит).")
+    hits = checked + rest
+    contacts = {(x[2] or x[3][:40]): CONTACTS.get(x[2], "") for x in hits[:MAX_SHOW]}
     head = (f"🤖 Заказчики на ботов и ИИ-агентов за {hours} ч (весь мир, русский и английский): нашёл {len(hits)}. "
             f"Отсеял рекламу исполнителей: {offers}, подозрительных: {bad}.")
     send(head + ("\n" + "\n".join(notes[:8]) if notes else ""))
