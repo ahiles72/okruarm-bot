@@ -13,6 +13,8 @@ import datetime
 import os
 import re
 import sys
+import time
+from urllib.parse import quote
 
 import requests
 
@@ -46,6 +48,7 @@ DISCOVER = ["заказы боты", "фриланс заказы", "фрила�
             "freelance", "freelance jobs", "remote jobs", "telegram bot jobs", "telegram developers",
             "hire developer", "python jobs", "ai jobs", "automation jobs", "web3 jobs", "crypto jobs",
             "no code jobs", "n8n", "chatgpt jobs", "mini app developers", "bot developers"]
+BUDGET = 300             # секунд на поиск в Telegram, потом показываем то, что успели найти
 MAX_DISCOVER = 45         # сколько найденных каналов просматривать за один запуск
 MIN_MEMBERS = 300         # совсем маленькие каналы пропускаем
 SKIP_TITLE = ["курс", "обучен", "школа", "академи", "course", "bootcamp", "giveaway", "casino", "bet", "signals", "сигнал"]
@@ -204,6 +207,10 @@ async def collect(hours):
         raise SystemExit("Нет входа в Telegram. Выполни: python setup_tg.py")
     since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours)
     seen, hits, offers, bad, notes = set(), [], 0, 0, []
+    t0 = time.time()
+
+    def out_of_time():
+        return time.time() - t0 > BUDGET
 
     def take(m, chat):
         nonlocal offers, bad
@@ -223,6 +230,9 @@ async def collect(hours):
 
     try:
         for q in QUERIES:
+            if out_of_time():
+                notes.append("Поиск по фразам остановлен по времени.")
+                break
             try:
                 n = 0
                 async for m in client.iter_messages(None, search=q, limit=40):
@@ -241,6 +251,8 @@ async def collect(hours):
         try:
             from telethon.tl import functions, types
             for q in DISCOVER:
+                if out_of_time():
+                    break
                 try:
                     res = await client(functions.contacts.SearchRequest(q=q, limit=25))
                 except errors.FloodWaitError as e:
@@ -263,6 +275,9 @@ async def collect(hours):
         per_source = {}
         scanned = 0
         for ch in CHANNELS + extra:
+            if out_of_time():
+                notes.append("Чтение каналов остановлено по времени, показываю найденное.")
+                break
             before = len(hits)
             try:
                 chat = await client.get_entity(ch)
@@ -374,6 +389,47 @@ def collect_web(hours, notes):
     return hits
 
 
+MAX_DRAFT = 5
+ME = ("делает Telegram-ботов на Python; у него есть работающий бот, который сам ищет клиентов в каналах и на сайтах, "
+      "поднимает объявления и отвечает с помощью ИИ; работает один, без команды")
+
+
+def make_drafts(items, note):
+    """Для первых заказов пишет черновик отклика (ИИ). Ничего никуда не отправляется."""
+    out = {}
+    try:
+        import bot_core
+        ask = bot_core.ask_ai_once
+    except BaseException:
+        return out
+    for d, where, link, txt in items[:MAX_DRAFT]:
+        prompt = ("Ты помогаешь фрилансеру написать короткий отклик на заказ. Факты о нём (используй только их, ничего не "
+                  "выдумывай, портфолио и опыт не придумывай): " + ME + ".\n"
+                  "Напиши отклик на 4-6 предложений на том же языке, что и заказ: поздоровайся, своими словами коротко "
+                  "скажи, как понял задачу, предложи 2-3 шага, задай 2 уточняющих вопроса. Цену и срок назови диапазоном "
+                  "только если в заказе указан бюджет; иначе напиши, что назовёшь после уточнения деталей. "
+                  "Без воды и громких обещаний. Если заказ не на русском, после отклика добавь строку --- и ниже перевод "
+                  "отклика на русский. Выведи только текст.\n\nЗаказ:\n" + clean(txt, 900))
+        try:
+            ans = (ask(prompt) or "").strip()
+        except BaseException:
+            ans = ""
+        if ans:
+            out[link or txt[:40]] = ans[:1200]
+    if out:
+        note.append(f"Черновики откликов: {len(out)}.")
+    return out
+
+
+def contact_of(txt, where):
+    """Первый @ник в тексте заказа, кроме самого канала."""
+    own = (where or "").lstrip("@").lower()
+    for u in re.findall(r"(?<![\w/.])@([A-Za-z][A-Za-z0-9_]{4,31})", txt or ""):
+        if u.lower() != own and not u.lower().endswith("bot"):
+            return u
+    return ""
+
+
 def send(text):
     token, chat = cfg("TG_TOKEN"), cfg("ALLOWED_USER_ID")
     if not token or not chat:
@@ -390,6 +446,8 @@ def main(argv):
     before = list(hits)
     hits = ai_filter(hits, notes)
     rejected = [x for x in before if x not in hits]
+    drafts = make_drafts(hits, notes)
+    contacts = {(x[2] or x[3][:40]): contact_of(x[3], x[1]) for x in hits[:MAX_DRAFT]}
     hits = translate(hits[:MAX_SHOW + 3], notes) + hits[MAX_SHOW + 3:]
     head = (f"🤖 Заказчики на ботов и ИИ-агентов за {hours} ч (весь мир, русский и английский): нашёл {len(hits)}. "
             f"Отсеял рекламу исполнителей: {offers}, подозрительных: {bad}.")
@@ -399,6 +457,14 @@ def main(argv):
         when = (d + datetime.timedelta(hours=3)).strftime("%d.%m %H:%M")
         send(f"📌 {where}  📅 {when}" + (f"  💰 {p}" if p else "") + f"\n{clean(txt)}"
              + (f"\n\n{link}" if link else "") + "\n(перед откликом проверь, что заказ не в архиве)")
+        dr = drafts.get(link or txt[:40])
+        if dr:
+            who = contacts.get(link or txt[:40])
+            body = dr.split("---")[0].strip()
+            extra = (f"\n\n➡️ Открыть чат с заказчиком, текст уже вставлен (останется нажать «Отправить»): "
+                     f"https://t.me/{who}?text={quote(body[:300])}") if who else \
+                "\n\nКуда писать: по ссылке на заказ выше. Скопируй текст и отправь сам."
+            send("✍️ Черновик отклика (проверь и поправь под себя):\n\n" + dr + extra)
     if len(hits) > MAX_SHOW:
         send(f"Показаны первые {MAX_SHOW} из {len(hits)}.")
     if not hits:
