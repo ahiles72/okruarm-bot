@@ -49,7 +49,8 @@ DISCOVER = ["заказы боты", "фриланс заказы", "фрила�
             "freelance", "freelance jobs", "remote jobs", "telegram bot jobs", "telegram developers",
             "hire developer", "python jobs", "ai jobs", "automation jobs", "web3 jobs", "crypto jobs",
             "no code jobs", "n8n", "chatgpt jobs", "mini app developers", "bot developers"]
-BUDGET = 300             # секунд на поиск в Telegram, потом показываем то, что успели найти
+HARD_LIMIT = 300         # жёсткий предел на весь поиск в Telegram
+BUDGET = 240             # секунд на поиск в Telegram, потом показываем то, что успели найти
 MAX_DISCOVER = 45         # сколько найденных каналов просматривать за один запуск
 MIN_MEMBERS = 300         # совсем маленькие каналы пропускаем
 SKIP_TITLE = ["курс", "обучен", "школа", "академи", "course", "bootcamp", "giveaway", "casino", "bet", "signals", "сигнал"]
@@ -208,6 +209,7 @@ async def collect(hours):
         raise SystemExit("Нет входа в Telegram. Выполни: python setup_tg.py")
     since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours)
     seen, hits, offers, bad, notes = set(), [], 0, 0, []
+    _P["hits"], _P["notes"] = hits, notes
     t0 = time.time()
 
     def out_of_time():
@@ -219,6 +221,10 @@ async def collect(hours):
         key = re.sub(r"\W+", "", txt.lower())[:120]
         if not key or key in seen or m.date < since:
             return
+        uname = (getattr(chat, "username", "") or "").lower()
+        low_t = txt.lower()
+        if uname.endswith("bot") or any(x in low_t for x in SELF_MARKS):
+            return          # это чат с ботом или то, что бот прислал сам: не заказы
         seen.add(key)
         c = classify(txt)
         if c == "offer":
@@ -228,6 +234,10 @@ async def collect(hours):
         elif c == "ok":
             link, where = link_of(chat, m.id)
             hits.append((m.date, where, link, txt))
+            snd = getattr(m, "sender", None)
+            if snd is not None and hasattr(snd, "first_name") and not getattr(snd, "bot", False) \
+                    and getattr(snd, "username", None):
+                CONTACTS[link] = snd.username
 
     try:
         for q in QUERIES:
@@ -299,6 +309,24 @@ async def collect(hours):
         if per_source:
             top = sorted(per_source.items(), key=lambda kv: -kv[1])[:5]
             notes.append("Где больше всего заказов: " + ", ".join(f"@{u} ({n})" for u, n in top) + ".")
+        # 3) ищем контакт заказчика: ник из текста годится, только если это человек (не канал, группа или бот)
+        hits.sort(key=lambda x: x[0], reverse=True)
+        try:
+            from telethon.tl import types as _ty
+            for d, where, link, txt in hits[:MAX_DRAFT * 2]:
+                if link in CONTACTS:
+                    continue
+                for u in contact_candidates(txt, where):
+                    try:
+                        ent = await client.get_entity(u)
+                    except Exception:
+                        continue
+                    if isinstance(ent, _ty.User) and not ent.bot:
+                        CONTACTS[link] = u
+                        break
+                    await asyncio.sleep(0.4)
+        except Exception as e:
+            notes.append(f"Контакты заказчиков не проверены ({type(e).__name__}).")
     finally:
         await client.disconnect()
     hits.sort(key=lambda x: x[0], reverse=True)
@@ -391,6 +419,11 @@ def collect_web(hours, notes):
 
 
 MAX_DRAFT = 5
+# так выглядят сообщения самого бота: их в поиске по всему Telegram пропускаем
+SELF_MARKS = ["📌 @", "черновик отклика", "проверь, что заказ не в архиве", "перед откликом: не плати",
+              "заказчики на ботов и ии-агентов за", "понял: ищу заказы", "поиск в telegram закончен"]
+_P = {"hits": [], "notes": []}   # то, что успели собрать, на случай аварийной остановки по времени
+CONTACTS = {}      # ссылка на сообщение -> @ник заказчика (человек, не канал и не бот)
 ME = ("делает Telegram-ботов на Python; у него есть работающий бот, который сам ищет клиентов в каналах и на сайтах, "
       "поднимает объявления и отвечает с помощью ИИ; работает сам, без команды")
 
@@ -412,10 +445,15 @@ def make_drafts(items, note):
                   "только если в заказе указан бюджет; иначе напиши, что назовёшь после уточнения деталей. "
                   "Без воды и громких обещаний. Если заказ не на русском, после отклика добавь строку --- и ниже перевод "
                   "отклика на русский. Выведи только текст.\n\nЗаказ:\n" + clean(txt, 900))
-        try:
-            ans = (ask(prompt) or "").strip()
-        except BaseException:
-            ans = ""
+        ans = ""
+        for attempt in range(3):
+            try:
+                ans = (ask(prompt) or "").strip()
+            except BaseException:
+                ans = ""
+            if ans:
+                break
+            time.sleep(3 * (attempt + 1))
         if ans:
             out[link or txt[:40]] = ans[:1200]
     if out:
@@ -423,13 +461,14 @@ def make_drafts(items, note):
     return out
 
 
-def contact_of(txt, where):
-    """Первый @ник в тексте заказа, кроме самого канала."""
+def contact_candidates(txt, where):
+    """Все @ники из текста заказа, кроме самого канала (дальше проверяем, что это человек)."""
     own = (where or "").lstrip("@").lower()
+    out = []
     for u in re.findall(r"(?<![\w/.])@([A-Za-z][A-Za-z0-9_]{4,31})", txt or ""):
-        if u.lower() != own and not u.lower().endswith("bot"):
-            return u
-    return ""
+        if u.lower() != own and not u.lower().endswith("bot") and u not in out:
+            out.append(u)
+    return out[:3]
 
 
 def send(text, html=False):
@@ -445,13 +484,20 @@ def send(text, html=False):
 
 def main(argv):
     hours = int(argv[0]) if argv and argv[0].isdigit() else 72
-    hits, offers, bad, notes = asyncio.run(collect(hours))
+    try:
+        hits, offers, bad, notes = asyncio.run(asyncio.wait_for(collect(hours), HARD_LIMIT))
+    except BaseException as e:      # время вышло или сбой связи: работаем с тем, что успели собрать
+        if isinstance(e, (KeyboardInterrupt, SystemExit)):
+            raise
+        hits, offers, bad, notes = list(_P["hits"]), 0, 0, list(_P["notes"])
+        notes.append(f"Поиск в Telegram оборвался ({type(e).__name__}), показываю найденное.")
+    send(f"🔎 Поиск в Telegram закончен, кандидатов: {len(hits)}. Проверяю и пишу черновики, это ещё 1-3 минуты.")
     hits = hits + collect_web(hours, notes)
     before = list(hits)
     hits = ai_filter(hits, notes)
     rejected = [x for x in before if x not in hits]
     drafts = make_drafts(hits, notes)
-    contacts = {(x[2] or x[3][:40]): contact_of(x[3], x[1]) for x in hits[:MAX_DRAFT]}
+    contacts = {(x[2] or x[3][:40]): CONTACTS.get(x[2], "") for x in hits[:MAX_DRAFT]}
     hits = translate(hits[:MAX_SHOW + 3], notes) + hits[MAX_SHOW + 3:]
     head = (f"🤖 Заказчики на ботов и ИИ-агентов за {hours} ч (весь мир, русский и английский): нашёл {len(hits)}. "
             f"Отсеял рекламу исполнителей: {offers}, подозрительных: {bad}.")
@@ -471,7 +517,8 @@ def main(argv):
                 msg += (f'\n\n<a href="{html_mod.escape(url, quote=True)}">➡️ Открыть чат с @{who}</a>'
                         "\n(текст отклика вставится сам, останется нажать «Отправить»)")
             else:
-                msg += "\n\nКуда писать: по ссылке на заказ выше. Скопируй текст и отправь сам."
+                msg += ("\n\nЛичного контакта заказчика нет (ник скрыт или это не человек). Открой заказ по ссылке выше "
+                        "и напиши там. Текст скопируй отсюда.")
             send(msg, html=True)
     if len(hits) > MAX_SHOW:
         send(f"Показаны первые {MAX_SHOW} из {len(hits)}.")
